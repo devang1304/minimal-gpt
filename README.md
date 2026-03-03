@@ -62,7 +62,7 @@ Silicon MPS in float32.
 | Loss at initialization | 4.2822 ≈ ln(65) = 4.174 | as expected for a uniform guess |
 | Final train loss | 0.6204 @ iter 5,000 | overfit past 1,750 |
 | Throughput | 35,307 tokens/sec | [`assets/bench_mps.csv`](assets/bench_mps.csv) |
-| Checkpoint | 125 MB (43 MB weights + AdamW state) | GitHub Release asset |
+| Checkpoint | 131 MB with AdamW state; 45 MB weights-only | GitHub Release asset |
 
 ![loss curve](assets/loss_curve.png)
 
@@ -147,7 +147,7 @@ trust.
 python -m pytest
 ```
 
-**82 tests.** The suite that ships with the scaffold covers the model's shapes;
+**98 tests.** The suite that ships with the scaffold covers the model's shapes;
 these were added to cover what it does not.
 
 - `tests/test_train.py` — LR schedule boundaries, batching and the uint16→int64
@@ -174,7 +174,8 @@ stubs. It is documentation, not a gate.
 
 `config/train_gpt2_124m.py` is 12 layers / 12 heads / 768 dims, context 1024,
 vocabulary 50304 (50257 padded to a multiple of 64 for tensor cores) —
-**124,373,760 parameters**, asserted in `tests/test_scale.py`.
+**124,373,760 parameters** total, 123,587,328 excluding position embeddings,
+asserted in `tests/test_scale.py`.
 
 ```bash
 torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2_124m.py
@@ -217,7 +218,7 @@ minimal-gpt/
 ├── data/             # dataset preparation
 ├── notebooks/        # educational walkthrough
 ├── tools/            # loc.py, plot_loss.py
-└── tests/            # 82 tests
+└── tests/            # 98 tests
 ```
 
 ## Reference
