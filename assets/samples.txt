@@ -1,0 +1,89 @@
+overriding: out_dir = out-shakespeare
+overriding: num_samples = 4
+overriding: max_new_tokens = 400
+overriding: start = ROMEO:
+loaded out-shakespeare/ckpt.pt | iter 1750 | val loss 1.4610 | 10,646,784 params
+ROMEO:
+How now, my lord? thou shalt die?
+
+POLIXENES:
+Thou dost make summer it. For the greater
+That I see thee cannot be at home.
+
+CORIOLANUS:
+I am so sure to his majesty.
+
+CORIOLANUS:
+What same noble way now?
+
+Shepherd:
+So far 'tis madam.
+
+MENENIUS:
+I know not.
+
+CORIOLANUS:
+Tut, Cominius.
+
+VOLUMNIA:
+Ay, in this good Capital person for a sick,
+A shorted in blind cover-of transman!
+
+VOLUMNIA:
+I shall not
+---------------
+ROMEO:
+My lord, sweet lord, but love's banishments.
+They do make a dog of honourable,
+That I were struck that thou a slave.
+
+CATESBY:
+Would I told my lord?
+
+KING RICHARD III:
+And so will I stay what we have spoken too.
+
+HASTINGS:
+A grace be supposed by, or I would do I do:
+I would breathe did I have been a goodness.
+
+CATESBY:
+O heavens! A happy words not be mother beard.
+
+KING RICHARD III:
+Stay not, whi
+---------------
+ROMEO:
+Ah, are you in her?
+
+Nurse:
+They have done.
+
+ROMEO:
+And when? come I war?
+
+JULIET:
+We will had meet to see the king is so;
+To not make a most seeming the more gentleman,
+And I leave thee stay to the other of Rome,
+And that we have done but of the face of Marcius is
+With manner armity; here is Marcius and lamb,
+And I still her eyes only were ready prosessed
+At Saint Paris Coriolanus.
+Brother, Aufi
+---------------
+ROMEO:
+The most citizens, call'd us in hand
+Horrow to the file consul.
+
+MERCUTIO:
+Where stands the Tower, the foreign in one of her blame,
+That by a race I was like her body's law,
+And thine eye, and will you see how her eyes,
+And I be coan'd for her eye, to see you as this your house,
+And wish me from me to my sweet soul.
+
+MENENIUS:
+No, by my sweet consul, my lord,
+Whose days are a little salute, I wil
+---------------

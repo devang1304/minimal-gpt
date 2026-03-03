@@ -1,11 +1,14 @@
 # Minimal GPT Dependencies
 # Install: pip install -r requirements.txt
+# Note: PyTorch has no Python 3.14 wheels yet; use Python <= 3.13.
 
 # Core ML
 torch>=2.0.0
 numpy>=1.24.0
 
-# Tokenization (for BPE, optional for character-level)
+# Tokenization: regex powers the from-scratch BPE's GPT-2 pre-tokenizer split;
+# tiktoken is the reference oracle it is tested against (tests/test_bpe.py)
+regex>=2023.0.0
 tiktoken>=0.5.0
 
 # Data loading
@@ -14,12 +17,17 @@ requests>=2.28.0
 # Testing
 pytest>=7.0.0
 
-# Progress bars
+# Loss curves (tools/plot_loss.py)
+matplotlib>=3.7.0
+
+# Progress bars (data/openwebtext/prepare.py)
 tqdm>=4.65.0
 
-# Optional: Experiment tracking
+# Only needed for the OpenWebText pretraining path (Phase 3):
+# datasets>=2.14.0
+
+# Optional: experiment tracking
 # wandb>=0.15.0
 
-# Optional: Jupyter notebooks
+# Optional: run the walkthrough notebook
 # jupyter>=1.0.0
-# matplotlib>=3.7.0

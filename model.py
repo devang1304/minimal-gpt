@@ -2,16 +2,21 @@
 Minimal GPT Model
 =================
 
-This is the heart of your implementation. Build the GPT model step by step.
+A GPT is one function: (token ids) -> (distribution over the next token), fit by
+minimizing cross-entropy of next-token prediction. Each class below earns its place
+by making that function learnable:
 
-Implementation Order:
-1. LayerNorm (custom, with optional bias)
-2. CausalSelfAttention (the key innovation of transformers)
-3. MLP (feed-forward network)
-4. Block (combines attention + MLP with residuals)
-5. GPT (full model stacking blocks)
+1. LayerNorm            - keeps activations in range so deep stacks train
+2. CausalSelfAttention  - the ONLY place tokens exchange information
+3. MLP                  - per-token computation on what attention gathered
+4. Block                - one (gather, think) round, wired residually
+5. GPT                  - embeddings + N blocks + projection back to vocabulary
 
-Reference: nanoGPT's model.py (~300 lines total)
+The attention path is written out by hand (matmul -> scale -> mask -> softmax ->
+matmul). F.scaled_dot_product_attention would be one faster line, but it hides the
+mechanism this file exists to show. The fused path is opt-in via `use_flash`.
+
+See gpt.py for the same model as a single self-contained file.
 """
 
 import math
@@ -30,7 +35,7 @@ from torch.nn import functional as F
 class GPTConfig:
     """
     GPT model configuration.
-    
+
     Start small for debugging, then scale up:
     - Tiny:  n_layer=2, n_head=2, n_embd=64   (~400K params)
     - Small: n_layer=6, n_head=6, n_embd=384  (~10M params)
@@ -43,6 +48,7 @@ class GPTConfig:
     n_embd: int = 384          # Embedding dimension
     dropout: float = 0.2       # Dropout probability
     bias: bool = False         # Use bias in Linear layers? (False is slightly better)
+    use_flash: bool = False    # Opt into fused F.scaled_dot_product_attention (CUDA)
 
 
 # ============================================================================
@@ -52,23 +58,16 @@ class GPTConfig:
 class LayerNorm(nn.Module):
     """
     LayerNorm with optional bias.
-    
+
     PyTorch's built-in LayerNorm doesn't support bias=False directly.
     This is a simple reimplementation.
-    
+
     What is LayerNorm?
     - Normalizes activations across the feature dimension
     - Helps with training stability
     - Applied before attention and MLP in each block (pre-norm)
-    
-    TODO:
-    1. Create learnable weight parameter (size: ndim)
-    2. Optionally create learnable bias parameter (size: ndim)
-    3. In forward: normalize input, then scale by weight and shift by bias
-    
-    Reference: nanoGPT model.py lines 18-27
     """
-    
+
     def __init__(self, ndim: int, bias: bool = True):
         """
         Args:
@@ -76,24 +75,20 @@ class LayerNorm(nn.Module):
             bias: Whether to include learnable bias
         """
         super().__init__()
-        # TODO: Create self.weight as nn.Parameter of ones
-        # TODO: Create self.bias as nn.Parameter of zeros (or None if bias=False)
-        raise NotImplementedError("Implement LayerNorm.__init__")
-    
+        self.weight = nn.Parameter(torch.ones(ndim))
+        self.bias = nn.Parameter(torch.zeros(ndim)) if bias else None
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Apply layer normalization.
-        
+
         Args:
             x: Input tensor of shape (B, T, C)
-            
+
         Returns:
             Normalized tensor of same shape
-        
-        TODO: Use F.layer_norm with your weight and bias
-        Hint: F.layer_norm(x, self.weight.shape, self.weight, self.bias, eps=1e-5)
         """
-        raise NotImplementedError("Implement LayerNorm.forward")
+        return F.layer_norm(x, self.weight.shape, self.weight, self.bias, eps=1e-5)
 
 
 # ============================================================================
@@ -103,76 +98,85 @@ class LayerNorm(nn.Module):
 class CausalSelfAttention(nn.Module):
     """
     Multi-head causal (masked) self-attention.
-    
-    This is THE core component of transformers. Take your time here.
-    
-    How attention works:
-    1. Project input to Query (Q), Key (K), Value (V)
-    2. Compute attention scores: Q @ K.T / sqrt(d_k)
-    3. Apply causal mask (can only attend to past tokens)
-    4. Softmax to get attention weights
-    5. Weighted sum of Values
-    6. Project output
-    
-    Multi-head: Split computation into multiple "heads" that can
-    learn different attention patterns. Concatenate results.
-    
-    TODO:
-    1. __init__: Create projection layers and causal mask
-    2. forward: Implement attention computation
-    
-    Reference: nanoGPT model.py lines 29-76
+
+    This is THE core component of transformers. Every other operation in the
+    network is per-token; this is the only place information crosses positions.
+
+    Each token emits three vectors:
+      query - what I am looking for
+      key   - what I offer
+      value - what I pass on if selected
+
+    Token i scores every token j by q_i . k_j, softmaxes those scores into
+    weights, and takes the weighted sum of values. The causal mask forces
+    j <= i, so position i can never see its own future -- which is why all T
+    positions can be trained simultaneously in a single forward pass.
+
+    Multi-head: run this n_head times in parallel subspaces so different heads
+    can learn different relations, then concatenate.
     """
-    
+
     def __init__(self, config: GPTConfig):
         super().__init__()
         assert config.n_embd % config.n_head == 0, "n_embd must be divisible by n_head"
-        
+
         self.n_head = config.n_head
         self.n_embd = config.n_embd
         self.head_dim = config.n_embd // config.n_head  # Dimension per head
         self.dropout = config.dropout
-        
-        # TODO: Create these layers:
-        # 1. self.c_attn: Linear layer projecting to Q, K, V combined (n_embd -> 3*n_embd)
-        # 2. self.c_proj: Output projection (n_embd -> n_embd)
-        # 3. self.attn_dropout: Dropout for attention weights
-        # 4. self.resid_dropout: Dropout for output
-        
-        # TODO: Register causal mask as buffer (lower triangular matrix)
-        # Hint: torch.tril(torch.ones(block_size, block_size))
-        
-        raise NotImplementedError("Implement CausalSelfAttention.__init__")
-    
+
+        # One matmul produces Q, K and V together, then splits - cheaper than three
+        self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd, bias=config.bias)
+        self.c_proj = nn.Linear(config.n_embd, config.n_embd, bias=config.bias)
+        self.attn_dropout = nn.Dropout(config.dropout)
+        self.resid_dropout = nn.Dropout(config.dropout)
+
+        # Fused kernel is opt-in and CUDA-only; the manual path stays the default
+        # so the mechanism above remains visible. MPS keeps the manual path.
+        self.flash = config.use_flash and hasattr(F, 'scaled_dot_product_attention')
+
+        # mask[i, j] == 1 iff token i may attend to token j. A buffer, not a
+        # parameter: this is fixed geometry, never learned.
+        self.register_buffer('mask', torch.tril(torch.ones(config.block_size, config.block_size))
+                             .view(1, 1, config.block_size, config.block_size))
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Apply causal self-attention.
-        
+
         Args:
             x: Input tensor of shape (B, T, C) where
                B = batch size
                T = sequence length
                C = embedding dimension (n_embd)
-        
+
         Returns:
             Output tensor of shape (B, T, C)
-        
-        TODO (step by step):
-        1. Get B, T, C from x.size()
-        2. Project x to Q, K, V using self.c_attn, then split
-        3. Reshape for multi-head: (B, T, C) -> (B, n_head, T, head_dim)
-           Hint: k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
-        4. Compute attention: att = (Q @ K.T) / sqrt(head_dim)
-        5. Apply causal mask: att = att.masked_fill(mask == 0, float('-inf'))
-        6. Apply softmax: att = F.softmax(att, dim=-1)
-        7. Apply dropout to attention weights
-        8. Compute output: y = att @ V
-        9. Reshape back: (B, n_head, T, head_dim) -> (B, T, C)
-        10. Apply output projection and residual dropout
-        
-        Alternative: Use F.scaled_dot_product_attention for Flash Attention
         """
-        raise NotImplementedError("Implement CausalSelfAttention.forward")
+        B, T, C = x.size()
+
+        # Project to Q, K, V and split back apart
+        q, k, v = self.c_attn(x).split(self.n_embd, dim=2)
+
+        # (B, T, C) -> (B, n_head, T, head_dim): heads become a batch dimension
+        q = q.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+        k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+        v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+
+        if self.flash:
+            y = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=self.dropout if self.training else 0.0, is_causal=True)
+        else:
+            # Scale by 1/sqrt(head_dim): without it dot products grow with
+            # dimension and softmax saturates into a one-hot, killing gradients.
+            att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.head_dim))
+            # -inf becomes exactly 0 after softmax: the future is unreachable
+            att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float('-inf'))
+            att = self.attn_dropout(F.softmax(att, dim=-1))
+            y = att @ v                                       # (B, n_head, T, head_dim)
+
+        y = y.transpose(1, 2).contiguous().view(B, T, C)      # concatenate heads
+        return self.resid_dropout(self.c_proj(y))
 
 
 # ============================================================================
@@ -182,40 +186,37 @@ class CausalSelfAttention(nn.Module):
 class MLP(nn.Module):
     """
     Feed-forward network applied after attention in each block.
-    
+
+    Attention gathers context; this is where the model computes on it. Operates
+    on each position independently - no cross-token interaction happens here.
+
     Architecture:
     - Linear: n_embd -> 4*n_embd (expand)
     - GELU activation
     - Linear: 4*n_embd -> n_embd (project back)
     - Dropout
-    
-    Why 4x expansion? This is a design choice from the original transformer
-    paper. The hidden layer is larger to give the network more capacity.
-    
-    Reference: nanoGPT model.py lines 78-92
+
+    Why 4x expansion? A design choice inherited from the original transformer
+    paper: the hidden layer is wider to give the network more capacity.
     """
-    
+
     def __init__(self, config: GPTConfig):
         super().__init__()
-        # TODO: Create layers:
-        # 1. self.c_fc: Linear(n_embd, 4*n_embd)
-        # 2. self.gelu: nn.GELU()
-        # 3. self.c_proj: Linear(4*n_embd, n_embd)
-        # 4. self.dropout: nn.Dropout(dropout)
-        raise NotImplementedError("Implement MLP.__init__")
-    
+        self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd, bias=config.bias)
+        self.gelu = nn.GELU()
+        self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd, bias=config.bias)
+        self.dropout = nn.Dropout(config.dropout)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Apply MLP.
-        
+
         Args:
             x: Input of shape (B, T, C)
         Returns:
             Output of shape (B, T, C)
-        
-        TODO: x -> c_fc -> gelu -> c_proj -> dropout
         """
-        raise NotImplementedError("Implement MLP.forward")
+        return self.dropout(self.c_proj(self.gelu(self.c_fc(x))))
 
 
 # ============================================================================
@@ -224,38 +225,30 @@ class MLP(nn.Module):
 
 class Block(nn.Module):
     """
-    Single transformer block.
-    
+    Single transformer block: gather context, then compute on it.
+
     Architecture (Pre-Norm):
         x = x + Attention(LayerNorm(x))
         x = x + MLP(LayerNorm(x))
-    
-    Key concepts:
-    - Pre-normalization: Apply LayerNorm BEFORE attention/MLP (more stable)
-    - Residual connections: Add input to output (helps gradient flow)
-    
-    Reference: nanoGPT model.py lines 94-106
+
+    Pre-normalization (normalize going in, add the raw input back) leaves an
+    unobstructed additive path from input to output. Gradients reach layer 0
+    without passing through any nonlinearity - that is what makes depth
+    trainable at all.
     """
-    
+
     def __init__(self, config: GPTConfig):
         super().__init__()
-        # TODO: Create:
-        # 1. self.ln_1: LayerNorm for before attention
-        # 2. self.attn: CausalSelfAttention
-        # 3. self.ln_2: LayerNorm for before MLP
-        # 4. self.mlp: MLP
-        raise NotImplementedError("Implement Block.__init__")
-    
+        self.ln_1 = LayerNorm(config.n_embd, bias=config.bias)
+        self.attn = CausalSelfAttention(config)
+        self.ln_2 = LayerNorm(config.n_embd, bias=config.bias)
+        self.mlp = MLP(config)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        Apply transformer block.
-        
-        TODO:
-        1. x = x + self.attn(self.ln_1(x))
-        2. x = x + self.mlp(self.ln_2(x))
-        3. return x
-        """
-        raise NotImplementedError("Implement Block.forward")
+        """Apply attention then MLP, each residually."""
+        x = x + self.attn(self.ln_1(x))
+        x = x + self.mlp(self.ln_2(x))
+        return x
 
 
 # ============================================================================
@@ -265,7 +258,7 @@ class Block(nn.Module):
 class GPT(nn.Module):
     """
     Full GPT Language Model.
-    
+
     Architecture:
     1. Token embeddings: vocab_size -> n_embd
     2. Position embeddings: block_size -> n_embd
@@ -273,107 +266,119 @@ class GPT(nn.Module):
     4. N transformer blocks
     5. Final LayerNorm
     6. Language model head: n_embd -> vocab_size
-    
-    Weight tying: Token embeddings are shared with LM head
-    (reduces parameters and improves performance)
-    
-    Reference: nanoGPT model.py lines 118-330
+
+    Weight tying: the LM head is the inverse of the token embedding, so they
+    share one matrix. Saves vocab_size * n_embd parameters and improves loss.
     """
-    
+
     def __init__(self, config: GPTConfig):
         super().__init__()
         self.config = config
-        
-        # TODO: Create:
-        # 1. self.wte: Token embeddings (nn.Embedding)
-        # 2. self.wpe: Position embeddings (nn.Embedding)
-        # 3. self.drop: Dropout
-        # 4. self.blocks: nn.ModuleList of Block layers
-        # 5. self.ln_f: Final LayerNorm
-        # 6. self.lm_head: Linear projection to vocab_size
-        
-        # TODO: Apply weight initialization
-        # TODO: Share weights between wte and lm_head
-        
-        raise NotImplementedError("Implement GPT.__init__")
-    
+
+        self.wte = nn.Embedding(config.vocab_size, config.n_embd)   # token identity
+        self.wpe = nn.Embedding(config.block_size, config.n_embd)   # token position
+        self.drop = nn.Dropout(config.dropout)
+        self.blocks = nn.ModuleList([Block(config) for _ in range(config.n_layer)])
+        self.ln_f = LayerNorm(config.n_embd, bias=config.bias)
+        self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
+
+        # Weight tying - wte and lm_head become the same Parameter object
+        self.wte.weight = self.lm_head.weight
+
+        self.apply(self._init_weights)
+
+        # Each block adds twice into the residual stream, so its variance grows
+        # with depth. Shrink residual projections by 1/sqrt(2*n_layer) to undo it.
+        for name, p in self.named_parameters():
+            if name.endswith('c_proj.weight'):
+                nn.init.normal_(p, mean=0.0, std=0.02 / math.sqrt(2 * config.n_layer))
+
     def _init_weights(self, module: nn.Module) -> None:
         """
         Initialize weights.
-        
+
         - Linear layers: Normal(0, 0.02)
         - Embeddings: Normal(0, 0.02)
         - Biases: Zero
-        
-        Special: Scale residual projections by 1/sqrt(2*n_layer)
-        
-        TODO: Implement proper initialization
-        Hint: Use isinstance() to check module type
         """
-        raise NotImplementedError("Implement GPT._init_weights")
-    
+        if isinstance(module, nn.Linear):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            if module.bias is not None:
+                nn.init.zeros_(module.bias)
+        elif isinstance(module, nn.Embedding):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
     def forward(self, idx: torch.Tensor, targets: torch.Tensor = None):
         """
         Forward pass.
-        
+
         Args:
             idx: Token indices of shape (B, T)
             targets: Target token indices of shape (B, T) for computing loss
-        
+
         Returns:
-            logits: Predictions of shape (B, T, vocab_size)
+            logits: (B, T, vocab_size) when training, (B, 1, vocab_size) at inference
             loss: Cross-entropy loss if targets provided, else None
-        
-        TODO:
-        1. Get device and check sequence length <= block_size
-        2. Create position indices: torch.arange(T)
-        3. Get token embeddings: tok_emb = self.wte(idx)
-        4. Get position embeddings: pos_emb = self.wpe(pos)
-        5. Add and apply dropout: x = self.drop(tok_emb + pos_emb)
-        6. Pass through all blocks
-        7. Apply final layer norm
-        8. If targets: compute logits for all positions, compute loss
-        9. If no targets: only compute logits for last position (inference)
         """
-        raise NotImplementedError("Implement GPT.forward")
-    
-    def generate(self, idx: torch.Tensor, max_new_tokens: int, 
+        b, t = idx.size()
+        assert t <= self.config.block_size, \
+            f"sequence of length {t} exceeds block_size {self.config.block_size}"
+
+        pos = torch.arange(0, t, dtype=torch.long, device=idx.device)
+        x = self.drop(self.wte(idx) + self.wpe(pos))   # identity + position
+
+        for block in self.blocks:
+            x = block(x)
+        x = self.ln_f(x)
+
+        if targets is not None:
+            logits = self.lm_head(x)
+            # reshape, not view: targets may be a non-contiguous slice (e.g.
+            # batch[:, :-1]), which view() rejects.
+            loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)),
+                                   targets.reshape(-1))
+        else:
+            # Inference: only the last position's prediction is ever used, so
+            # don't pay for lm_head across the whole sequence.
+            logits = self.lm_head(x[:, [-1], :])
+            loss = None
+
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx: torch.Tensor, max_new_tokens: int,
                  temperature: float = 1.0, top_k: int = None) -> torch.Tensor:
         """
-        Generate new tokens autoregressively.
-        
+        Generate new tokens autoregressively: predict, append, feed back in.
+
         Args:
             idx: Starting token indices (B, T)
             max_new_tokens: Number of tokens to generate
             temperature: Sampling temperature (1=normal, <1=greedy, >1=random)
             top_k: Only sample from top k most likely tokens
-        
+
         Returns:
             Extended sequence (B, T + max_new_tokens)
-        
-        TODO:
-        1. Loop max_new_tokens times:
-           a. Crop idx to last block_size tokens if needed
-           b. Forward pass to get logits
-           c. Take logits for last position only
-           d. Divide by temperature
-           e. If top_k: zero out logits below top_k threshold
-           f. Apply softmax
-           g. Sample from distribution
-           h. Append new token to idx
-        2. Return idx
-        
-        Hint: Use torch.multinomial for sampling
         """
-        raise NotImplementedError("Implement GPT.generate")
-    
+        for _ in range(max_new_tokens):
+            # Crop to the last block_size tokens - the model cannot see further back
+            idx_cond = idx[:, -self.config.block_size:]
+            logits, _ = self(idx_cond)
+            logits = logits[:, -1, :] / temperature
+            if top_k is not None:
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+                logits[logits < v[:, [-1]]] = -float('inf')
+            probs = F.softmax(logits, dim=-1)
+            idx = torch.cat((idx, torch.multinomial(probs, num_samples=1)), dim=1)
+        return idx
+
     def get_num_params(self, non_embedding: bool = True) -> int:
         """
         Count parameters in the model.
-        
+
         Args:
             non_embedding: If True, exclude position embeddings from count
-        
+
         Returns:
             Number of parameters
         """
@@ -381,6 +386,26 @@ class GPT(nn.Module):
         if non_embedding:
             n_params -= self.wpe.weight.numel()
         return n_params
+
+    def estimate_mfu(self, tokens_per_iter: int, dt: float, promised_flops: float) -> float:
+        """
+        Model FLOPs Utilisation: what fraction of the accelerator's peak we achieve.
+
+        Forward+backward costs roughly 6 FLOPs per parameter per token, plus the
+        attention score matmuls which scale with sequence length (PaLM appendix B).
+
+        Args:
+            tokens_per_iter: batch_size * block_size * grad_accum * world_size
+            dt: Seconds per iteration
+            promised_flops: Accelerator peak FLOPs/s (e.g. A100 bf16 = 312e12)
+
+        Returns:
+            MFU as a fraction (0.0 - 1.0)
+        """
+        cfg = self.config
+        flops_per_token = 6 * self.get_num_params(non_embedding=False) + \
+            12 * cfg.n_layer * cfg.n_head * (cfg.n_embd // cfg.n_head) * cfg.block_size
+        return (flops_per_token * tokens_per_iter / dt) / promised_flops
 
 
 # ============================================================================
@@ -398,19 +423,19 @@ def test_model():
     )
     model = GPT(config)
     print(f"Model has {model.get_num_params():,} parameters")
-    
+
     # Test forward pass
     idx = torch.randint(0, config.vocab_size, (2, 32))  # (B=2, T=32)
     logits, loss = model(idx, targets=idx)
     print(f"Logits shape: {logits.shape}")  # Should be (2, 32, 65)
     print(f"Loss: {loss.item():.4f}")
-    
+
     # Test generation
     model.eval()
     with torch.no_grad():
         generated = model.generate(idx[:, :5], max_new_tokens=10)
     print(f"Generated shape: {generated.shape}")  # Should be (2, 15)
-    
+
     print("✅ Model test passed!")
 
 

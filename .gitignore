@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Environment
+.venv/
+venv/
+
+# Data artifacts — regenerate with `python data/<dataset>/prepare.py`
+*.bin
+*.pkl
+data/shakespeare/input.txt
+data/openwebtext/*
+!data/openwebtext/prepare.py
+
+# Training output — checkpoints exceed GitHub's 100MB limit, published as
+# Release assets instead. Loss logs and curves are committed under assets/.
+out/
+out-*/
+
+# macOS
+.DS_Store
