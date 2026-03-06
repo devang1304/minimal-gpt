@@ -175,6 +175,11 @@ class BPETokenizer:
         assert vocab_size >= 256, "vocab_size must leave room for all 256 bytes"
         self.merges = {}
         self.vocab = {i: bytes([i]) for i in range(256)}
+        # Reset the base alphabet alongside the vocabulary. Training learns merges
+        # over identity byte ids, so leaving a borrowed non-identity mapping in
+        # place (as load() may have installed) would desynchronise the two and
+        # make decode(encode(x)) != x.
+        self.byte_ids = {i: i for i in range(256)}
         # Merges never cross chunk boundaries, so keep chunks separate throughout
         chunks = [self._to_ids(c) for c in self._re.findall(text)]
 
@@ -229,18 +234,29 @@ class BPETokenizer:
         return b''.join(self.vocab[i] for i in ids).decode('utf-8', errors='replace')
 
     def save(self, path: str) -> None:
-        """Persist merges; the vocabulary is derived from them on load."""
+        """Persist merges and the base alphabet; the vocabulary derives from them.
+
+        byte_ids must be saved too. It is the identity for any tokenizer built by
+        train(), but a GPT-2-compatible one renumbers the 256 byte tokens, and
+        silently reloading that as the identity makes every learned merge miss --
+        encode() then returns raw bytes and decode() returns plausible-looking
+        garbage without raising.
+        """
         with open(path, 'wb') as f:
-            pickle.dump({'merges': self.merges, 'pattern': self._re.pattern}, f)
+            pickle.dump({'merges': self.merges, 'pattern': self._re.pattern,
+                         'byte_ids': self.byte_ids}, f)
 
     def load(self, path: str) -> None:
-        """Rebuild merges and vocabulary from a file written by save()."""
+        """Rebuild merges, base alphabet and vocabulary from a save() file."""
         import regex
         with open(path, 'rb') as f:
             data = pickle.load(f)
         self._re = regex.compile(data['pattern'])
         self.merges = data['merges']
-        self.vocab = {i: bytes([i]) for i in range(256)}
+        self.byte_ids = data.get('byte_ids', {i: i for i in range(256)})
+        # Base ids may be renumbered, so seed the vocabulary from byte_ids rather
+        # than assuming id == byte value.
+        self.vocab = {token_id: bytes([b]) for b, token_id in self.byte_ids.items()}
         # Merge ids ascend, so replaying in id order guarantees both halves exist
         for (a, b), new_id in sorted(self.merges.items(), key=lambda kv: kv[1]):
             self.vocab[new_id] = self.vocab[a] + self.vocab[b]

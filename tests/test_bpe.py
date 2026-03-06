@@ -240,6 +240,27 @@ class TestAgainstTiktoken:
         ids = enc.encode(CORPUS)
         assert tok.decode(ids) == enc.decode(ids)
 
+    def test_survives_save_load_round_trip(self, pair, tmp_path):
+        """save()/load() must preserve the non-identity base alphabet.
+
+        byte_ids was previously not persisted, so a reloaded GPT-2-compatible
+        tokenizer silently reverted to identity byte ids: every learned merge
+        missed, encode() returned raw bytes, and decode() of previously-encoded
+        ids produced plausible-looking garbage without raising.
+        """
+        tok, enc = pair
+        path = tmp_path / 'gpt2_bpe.pkl'
+        tok.save(str(path))
+
+        restored = BPETokenizer()
+        restored.load(str(path))
+        assert restored.byte_ids == tok.byte_ids
+        assert restored.vocab == tok.vocab
+        assert restored.encode(CORPUS) == tok.encode(CORPUS)
+        # Still matches the oracle, and still decodes the ORIGINAL ids correctly
+        assert restored.encode(CORPUS) == enc.encode(CORPUS)
+        assert restored.decode(tok.encode(CORPUS)) == CORPUS
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
