@@ -159,8 +159,12 @@ class CausalSelfAttention(nn.Module):
         self.resid_dropout = nn.Dropout(config.dropout)
         # Lower-triangular ones: mask[i, j] == 1 iff token i may attend to token j.
         # A buffer, not a parameter — it is fixed geometry, never learned.
+        # persistent=False keeps it out of state_dict: it is fully derivable
+        # from block_size, so saving it would only bloat every checkpoint (and
+        # model.py's GPT does the same, so the two stay checkpoint-compatible).
         self.register_buffer('mask', torch.tril(torch.ones(config.block_size, config.block_size))
-                             .view(1, 1, config.block_size, config.block_size))
+                             .view(1, 1, config.block_size, config.block_size),
+                             persistent=False)
 
     def forward(self, x):
         B, T, C = x.size()
@@ -301,7 +305,9 @@ def get_lr(it):
     """
     if it < WARMUP_ITERS:
         return LEARNING_RATE * (it + 1) / WARMUP_ITERS
-    if it > MAX_ITERS:
+    # Guards a zero-width decay window (MAX_ITERS <= WARMUP_ITERS), which
+    # MAX_ITERS=100 with the default 100-step warmup would otherwise hit.
+    if it >= MAX_ITERS or MAX_ITERS <= WARMUP_ITERS:
         return MIN_LR
     ratio = (it - WARMUP_ITERS) / (MAX_ITERS - WARMUP_ITERS)
     return MIN_LR + 0.5 * (1.0 + math.cos(math.pi * ratio)) * (LEARNING_RATE - MIN_LR)
