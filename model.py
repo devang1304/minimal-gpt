@@ -14,7 +14,8 @@ by making that function learnable:
 
 The attention path is written out by hand (matmul -> scale -> mask -> softmax ->
 matmul). F.scaled_dot_product_attention would be one faster line, but it hides the
-mechanism this file exists to show. The fused path is opt-in via `use_flash`.
+mechanism this file exists to show. There is no flag here to make it faster --
+see optimizations/model.py for the fused kernel, swapped in after the fact.
 
 See gpt.py for the same model as a single self-contained file.
 """
@@ -48,7 +49,6 @@ class GPTConfig:
     n_embd: int = 384          # Embedding dimension
     dropout: float = 0.2       # Dropout probability
     bias: bool = False         # Use bias in Linear layers? (False is slightly better)
-    use_flash: bool = False    # Opt into fused F.scaled_dot_product_attention (CUDA)
 
 
 # ============================================================================
@@ -131,14 +131,14 @@ class CausalSelfAttention(nn.Module):
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
 
-        # Fused kernel is opt-in and CUDA-only; the manual path stays the default
-        # so the mechanism above remains visible. MPS keeps the manual path.
-        self.flash = config.use_flash and hasattr(F, 'scaled_dot_product_attention')
-
         # mask[i, j] == 1 iff token i may attend to token j. A buffer, not a
         # parameter: this is fixed geometry, never learned.
+        #
+        # persistent=False keeps it out of state_dict: it is fully derivable
+        # from block_size, so saving it would only bloat every checkpoint.
         self.register_buffer('mask', torch.tril(torch.ones(config.block_size, config.block_size))
-                             .view(1, 1, config.block_size, config.block_size))
+                             .view(1, 1, config.block_size, config.block_size),
+                             persistent=False)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -163,17 +163,13 @@ class CausalSelfAttention(nn.Module):
         k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
 
-        if self.flash:
-            y = F.scaled_dot_product_attention(
-                q, k, v, dropout_p=self.dropout if self.training else 0.0, is_causal=True)
-        else:
-            # Scale by 1/sqrt(head_dim): without it dot products grow with
-            # dimension and softmax saturates into a one-hot, killing gradients.
-            att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.head_dim))
-            # -inf becomes exactly 0 after softmax: the future is unreachable
-            att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float('-inf'))
-            att = self.attn_dropout(F.softmax(att, dim=-1))
-            y = att @ v                                       # (B, n_head, T, head_dim)
+        # Scale by 1/sqrt(head_dim): without it dot products grow with
+        # dimension and softmax saturates into a one-hot, killing gradients.
+        att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(self.head_dim))
+        # -inf becomes exactly 0 after softmax: the future is unreachable
+        att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float('-inf'))
+        att = self.attn_dropout(F.softmax(att, dim=-1))
+        y = att @ v                                           # (B, n_head, T, head_dim)
 
         y = y.transpose(1, 2).contiguous().view(B, T, C)      # concatenate heads
         return self.resid_dropout(self.c_proj(y))
@@ -386,26 +382,6 @@ class GPT(nn.Module):
         if non_embedding:
             n_params -= self.wpe.weight.numel()
         return n_params
-
-    def estimate_mfu(self, tokens_per_iter: int, dt: float, promised_flops: float) -> float:
-        """
-        Model FLOPs Utilisation: what fraction of the accelerator's peak we achieve.
-
-        Forward+backward costs roughly 6 FLOPs per parameter per token, plus the
-        attention score matmuls which scale with sequence length (PaLM appendix B).
-
-        Args:
-            tokens_per_iter: batch_size * block_size * grad_accum * world_size
-            dt: Seconds per iteration
-            promised_flops: Accelerator peak FLOPs/s (e.g. A100 bf16 = 312e12)
-
-        Returns:
-            MFU as a fraction (0.0 - 1.0)
-        """
-        cfg = self.config
-        flops_per_token = 6 * self.get_num_params(non_embedding=False) + \
-            12 * cfg.n_layer * cfg.n_head * (cfg.n_embd // cfg.n_head) * cfg.block_size
-        return (flops_per_token * tokens_per_iter / dt) / promised_flops
 
 
 # ============================================================================
