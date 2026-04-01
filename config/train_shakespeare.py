@@ -31,12 +31,11 @@ grad_clip = 1.0
 
 # Learning rate schedule
 warmup_iters = 100
-lr_decay_iters = 5000
+lr_decay_iters = None  # None == decay over max_iters, so --max_iters still anneals
 min_lr = 1e-4
 
 # M2 Max specific settings
 device = 'mps'       # Use Apple GPU
-compile_model = False  # torch.compile doesn't fully support MPS yet
 
 # Checkpointing
 always_save_checkpoint = False  # Only save when val improves
