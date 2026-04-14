@@ -22,7 +22,7 @@ import pickle
 
 import torch
 
-from configurator import apply_overrides
+from configurator import apply_overrides, resolve_data_dir, resolve_device
 from model import GPT, GPTConfig
 
 # ============================================================================
@@ -30,7 +30,10 @@ from model import GPT, GPTConfig
 # ============================================================================
 
 out_dir = 'out'  # Directory containing checkpoint
-dataset = 'shakespeare'  # Which data/<dataset>/meta.pkl holds the vocabulary
+# Which data/<dataset>/meta.pkl holds the vocabulary. None means "use whatever
+# the checkpoint says it was trained on", which is almost always what you want;
+# set it explicitly only to decode with a different vocabulary on purpose.
+dataset = None
 start = "\n"  # Starting text for generation (or "FILE:prompt.txt")
 num_samples = 3  # Number of samples to generate
 max_new_tokens = 200  # Tokens to generate per sample
@@ -49,27 +52,37 @@ def sample():
     global device
 
     torch.manual_seed(seed)
-    if device == 'mps' and not torch.backends.mps.is_available():
-        device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    elif device == 'cuda' and not torch.cuda.is_available():
-        device = 'cpu'
+    device = resolve_device(device)
 
     # Rebuild the architecture from the checkpoint's own model_args rather than
     # from this file's globals, so sampling can never silently disagree with how
     # the weights were trained.
     ckpt_path = os.path.join(out_dir, 'ckpt.pt')
     checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
-    model = GPT(GPTConfig(**checkpoint['model_args']))
-    model.load_state_dict(checkpoint['model'])
+    # Filter to GPTConfig's actual fields and drop non-persistent buffer keys:
+    # the checkpoint format is allowed to evolve (e.g. a field or a buffer's
+    # persistence can be dropped from model.py) without making every
+    # previously-saved checkpoint permanently unloadable.
+    known_fields = GPTConfig.__dataclass_fields__.keys()
+    model_args = {k: v for k, v in checkpoint['model_args'].items() if k in known_fields}
+    model = GPT(GPTConfig(**model_args))
+    state = {k: v for k, v in checkpoint['model'].items() if not k.endswith('.mask')}
+    model.load_state_dict(state)
     model.to(device)
     model.eval()
+    # Prefer this checkpoint's own val_loss; fall back to best_val_loss for
+    # checkpoints written before the two were distinguished.
+    reported = checkpoint.get('val_loss', checkpoint.get('best_val_loss', float('nan')))
     print(f"loaded {ckpt_path} | iter {checkpoint.get('iter_num', '?')} | "
-          f"val loss {checkpoint.get('best_val_loss', float('nan')):.4f} | "
-          f"{model.get_num_params():,} params")
+          f"val loss {reported:.4f} | {model.get_num_params():,} params")
 
     # The vocabulary must be the exact one used in training -- a different
-    # char->int mapping would decode fluent output into noise.
-    meta_path = os.path.join('data', dataset, 'meta.pkl')
+    # char->int mapping would decode fluent output into noise. The checkpoint
+    # records the dataset it trained on, so honour that unless overridden;
+    # defaulting to 'shakespeare' would silently decode a BPE model with a
+    # 65-entry character vocabulary.
+    resolved_dataset = dataset or checkpoint.get('config', {}).get('dataset', 'shakespeare')
+    meta_path = os.path.join(resolve_data_dir(resolved_dataset), 'meta.pkl')
     if os.path.exists(meta_path):
         with open(meta_path, 'rb') as f:
             meta = pickle.load(f)
