@@ -2,18 +2,20 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
 .ipynb_checkpoints/
 
 # Environment
 .venv/
 venv/
 
-# Data artifacts — regenerate with `python data/<dataset>/prepare.py`
+# Data artifacts — regenerate with `python data/<dataset>/prepare.py` or
+# `python -m optimizations.data.openwebtext.prepare`
 *.bin
 *.pkl
 data/shakespeare/input.txt
-data/openwebtext/*
-!data/openwebtext/prepare.py
+optimizations/data/openwebtext/*
+!optimizations/data/openwebtext/prepare.py
 
 # Training output — checkpoints exceed GitHub's 100MB limit, published as
 # Release assets instead. Loss logs and curves are committed under assets/.

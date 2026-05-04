@@ -4,8 +4,8 @@ Prepare OpenWebText
 
 Tokenize OpenWebText into flat uint16 .bin files for the 124M pretraining run.
 
-    python data/openwebtext/prepare.py                  # full corpus, ~54GB
-    python data/openwebtext/prepare.py --fraction=0.1   # a stated 10% subset
+    python optimizations/data/openwebtext/prepare.py                  # full corpus, ~54GB
+    python optimizations/data/openwebtext/prepare.py --fraction=0.1   # a stated 10% subset
 
 Full OpenWebText is ~8M documents and ~9B GPT-2 tokens, which lands around 17GB
 per uint16 .bin. If you train on a subset, say which subset -- "trained on
@@ -64,12 +64,26 @@ def prepare(fraction: float = 1.0, seed: int = 1337):
         # training loop reads it back the same way.
         arr = np.memmap(path, dtype=np.uint16, mode='w+', shape=(total,))
         idx = 0
-        # 1024 shards keeps each to_numpy() batch small enough to hold in memory
-        for shard in tqdm(range(1024), desc=f"writing {name}.bin"):
-            batch = dset.shard(num_shards=1024, index=shard, contiguous=True) \
+        # Shard to keep each to_numpy() batch small enough to hold in memory, but
+        # never into more shards than there are documents: the val split of a
+        # --fraction subset can be far smaller than 1024 docs, and an empty shard
+        # makes np.concatenate raise "need at least one array to concatenate"
+        # after the whole tokenization pass has already been paid for.
+        num_shards = max(1, min(1024, len(dset)))
+        for shard in tqdm(range(num_shards), desc=f"writing {name}.bin"):
+            batch = dset.shard(num_shards=num_shards, index=shard, contiguous=True) \
                         .with_format('numpy')
+            if len(batch) == 0:
+                continue
             written = np.concatenate(batch['ids'])
-            arr[idx:idx + len(written)] = written
+            # Cast explicitly: slice-assigning int64 into a uint16 memmap uses
+            # numpy's unsafe rule and would silently wrap ids >= 65536 (reachable
+            # only with a larger-vocab encoding than gpt2, but silent if so).
+            if written.max() > np.iinfo(np.uint16).max:
+                raise ValueError(
+                    f"token id {written.max()} exceeds uint16; this .bin format "
+                    f"cannot represent vocabularies above 65535")
+            arr[idx:idx + len(written)] = written.astype(np.uint16)
             idx += len(written)
         arr.flush()
         print(f"{name}.bin: {total:,} tokens ({total * 2 / 1e9:.2f} GB)")
