@@ -1,6 +1,7 @@
 # GPT-2 124M on OpenWebText -- multi-GPU CUDA.
 #
-#   torchrun --standalone --nproc_per_node=8 train.py config/train_gpt2_124m.py
+#   torchrun --standalone --nproc_per_node=8 -m optimizations.train \
+#       optimizations/config/train_gpt2_124m.py
 #
 # This is the same model.py as the Shakespeare run. Nothing about the
 # architecture changes here: only depth/width, the tokenizer (BPE rather than
@@ -25,14 +26,17 @@ n_embd = 768
 block_size = 1024
 dropout = 0.0  # no dropout when pretraining on a corpus this large
 bias = False
+# optimizations/train.py always applies the fused-attention swap -- at
+# block_size=1024 the manual path would materialize a 1024x1024 score matrix
+# per head per layer, and the fused kernel never does. There is no flag for
+# this here because the scale training loop IS the fast path, unconditionally.
 
-# Fused attention. At block_size=1024 the manual path materializes a
-# 1024x1024 score matrix per head per layer; the fused kernel never does.
-use_flash = True
-
-# 12 * 8 * 1024 * 64 = ~0.5M tokens per step, in the range GPT-2 was trained at.
-# Raise gradient_accumulation_steps (not batch_size) if a GPU runs out of memory:
-# it trades wall-clock for memory without changing the effective batch.
+# Tokens per step = (gradient_accumulation_steps / world_size) * batch_size
+#                   * block_size * world_size, so world_size cancels:
+#   64 * 12 * 1024 = 786,432 (~0.8M) tokens per optimizer step,
+# in the range GPT-2 was trained at. Raise gradient_accumulation_steps (not
+# batch_size) if a GPU runs out of memory: it trades wall-clock for memory
+# without changing the effective batch.
 batch_size = 12
 gradient_accumulation_steps = 8 * 8  # divided by world size at runtime
 
@@ -44,7 +48,7 @@ beta2 = 0.95  # 0.95 rather than 0.99: standard for large-batch pretraining
 grad_clip = 1.0
 
 warmup_iters = 2000
-lr_decay_iters = 600000
+lr_decay_iters = None  # None == decay over max_iters, so --max_iters still anneals
 min_lr = 6e-5
 
 device = 'cuda'
