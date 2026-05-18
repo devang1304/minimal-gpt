@@ -135,6 +135,15 @@ class TestGPT:
         assert n_params > 0
         print(f"Model has {n_params:,} parameters")
 
+    def test_mask_buffer_absent_from_state_dict(self, config):
+        """The causal mask is derivable from block_size, so it must not be saved.
+
+        Core hygiene, not a scale concern: every checkpoint would otherwise carry
+        redundant, fully-derivable data.
+        """
+        sd = GPT(config).state_dict()
+        assert not [k for k in sd if k.endswith('.mask')]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

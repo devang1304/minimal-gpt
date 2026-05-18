@@ -19,7 +19,8 @@ import numpy as np
 import pytest
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO_ROOT)
 
 import train as train_mod  # noqa: E402
 from model import GPT, GPTConfig  # noqa: E402
@@ -65,6 +66,98 @@ class TestGetLr:
     def test_monotonically_decreasing_after_warmup(self):
         lrs = [train_mod.get_lr(i) for i in range(100, 1001, 50)]
         assert all(a >= b for a, b in zip(lrs, lrs[1:]))
+
+    def test_decay_horizon_follows_max_iters_when_unset(self, monkeypatch):
+        """lr_decay_iters=None must decay over max_iters, not a stale constant.
+
+        Otherwise `--max_iters=200` alone trains at ~99.9% of peak LR the whole
+        way and never anneals, because the decay horizon stayed at 5000.
+        """
+        monkeypatch.setattr(train_mod, 'lr_decay_iters', None)
+        monkeypatch.setattr(train_mod, 'max_iters', 200)
+        assert train_mod.get_lr(200) == pytest.approx(1e-4)
+
+    def test_zero_width_decay_window_does_not_crash(self, monkeypatch):
+        """horizon == warmup_iters must clamp to min_lr, not divide by zero.
+
+        Making the horizon follow max_iters put a user-controlled value in the
+        cosine denominator: `--max_iters=100` with the default 100-step warmup
+        leaves no decay window, and the run died at its final iteration -- after
+        the last eval, so the checkpoint was lost too.
+        """
+        monkeypatch.setattr(train_mod, 'lr_decay_iters', None)
+        monkeypatch.setattr(train_mod, 'warmup_iters', 100)
+        monkeypatch.setattr(train_mod, 'max_iters', 100)
+        assert train_mod.get_lr(99) == pytest.approx(1e-3)   # last warmup step
+        assert train_mod.get_lr(100) == pytest.approx(1e-4)  # used to raise
+        assert train_mod.get_lr(101) == pytest.approx(1e-4)
+
+    def test_horizon_shorter_than_warmup_does_not_crash(self, monkeypatch):
+        """A misconfigured horizon shorter than warmup must degrade sanely.
+
+        Warmup still takes precedence while it lasts, then the LR clamps to min_lr
+        rather than evaluating a negative-width cosine window.
+        """
+        monkeypatch.setattr(train_mod, 'lr_decay_iters', None)
+        monkeypatch.setattr(train_mod, 'warmup_iters', 100)
+        monkeypatch.setattr(train_mod, 'max_iters', 10)
+        assert train_mod.get_lr(50) == pytest.approx(1e-3 * 51 / 100)  # still warming
+        assert train_mod.get_lr(100) == pytest.approx(1e-4)            # then clamped
+        assert train_mod.get_lr(500) == pytest.approx(1e-4)
+
+    def test_zero_warmup_does_not_divide_by_zero(self, monkeypatch):
+        monkeypatch.setattr(train_mod, 'warmup_iters', 0)
+        monkeypatch.setattr(train_mod, 'lr_decay_iters', None)
+        monkeypatch.setattr(train_mod, 'max_iters', 100)
+        assert train_mod.get_lr(0) == pytest.approx(1e-3)   # straight to peak
+
+    def test_shipped_configs_let_max_iters_control_the_horizon(self):
+        """The barebones config must leave lr_decay_iters=None, or --max_iters
+        won't anneal.
+
+        Changing only train.py's module default was not enough: the documented
+        invocation goes through a config file, and a hardcoded horizon there kept
+        short runs pinned near peak LR. (optimizations/config/train_gpt2_124m.py
+        gets the same check in optimizations/tests/test_scale.py -- this file
+        stays free of any dependency on optimizations/, deletable independently.)
+        """
+        path = os.path.join(REPO_ROOT, 'config', 'train_shakespeare.py')
+        settings = {}
+        exec(open(path).read(), settings)
+        assert settings.get('lr_decay_iters') is None, \
+            f"{path} hardcodes lr_decay_iters, breaking --max_iters"
+
+    def test_explicit_decay_horizon_still_wins(self, monkeypatch):
+        monkeypatch.setattr(train_mod, 'lr_decay_iters', 1000)
+        monkeypatch.setattr(train_mod, 'max_iters', 200)
+        # Not annealed at 200, because the configured horizon is 1000
+        assert train_mod.get_lr(200) > 5e-4
+
+    @pytest.mark.parametrize('horizon', [200, 5000])
+    def test_matches_gpt_py_schedule(self, monkeypatch, horizon):
+        """gpt.py and train.py are presented as the same schedule; pin that.
+
+        test_single_file_matches_modules pins the network numerically, but nothing
+        pinned the LR schedule -- and the two had drifted for short runs, because
+        train.py decayed over a fixed lr_decay_iters while gpt.py decays over
+        MAX_ITERS.
+        """
+        import gpt as single
+
+        # Same hyperparameters on both sides, restored automatically afterwards
+        monkeypatch.setattr(train_mod, 'warmup_iters', 100)
+        monkeypatch.setattr(train_mod, 'lr_decay_iters', None)
+        monkeypatch.setattr(train_mod, 'max_iters', horizon)
+        monkeypatch.setattr(train_mod, 'learning_rate', 1e-3)
+        monkeypatch.setattr(train_mod, 'min_lr', 1e-4)
+        monkeypatch.setattr(single, 'WARMUP_ITERS', 100)
+        monkeypatch.setattr(single, 'MAX_ITERS', horizon)
+        monkeypatch.setattr(single, 'LEARNING_RATE', 1e-3)
+        monkeypatch.setattr(single, 'MIN_LR', 1e-4)
+
+        for it in (0, 1, 50, 99, 100, 101, horizon // 2, horizon - 1, horizon):
+            assert train_mod.get_lr(it) == pytest.approx(single.get_lr(it)), \
+                f"schedules diverge at iter {it} (horizon {horizon})"
 
 
 # ============================================================================
@@ -172,12 +265,11 @@ class TestModelInvariants:
 # ============================================================================
 
 def test_estimate_loss_returns_both_splits_and_restores_train_mode():
-    from contextlib import nullcontext
     data = np.random.randint(0, 65, 2000).astype(np.uint16)
     model = GPT(GPTConfig(**TINY))
     model.train()
     out = train_mod.estimate_loss(model, data, data, eval_iters=2, batch_size=2,
-                                  block_size=8, device='cpu', ctx=nullcontext())
+                                  block_size=8, device='cpu')
     assert set(out) == {'train', 'val'}
     assert all(v > 0 for v in out.values())
     assert model.training, "estimate_loss must leave the model back in train mode"
@@ -247,6 +339,12 @@ def test_single_file_matches_modules_under_training():
 
 # ============================================================================
 # CONFIGURATOR
+#
+# configurator.py trusts the caller: a config file is arbitrary local Python (no
+# unknown-key detection), and a --key=value override only coerces int-into-float
+# (no bool/type guards). That is deliberate -- "trust the caller; this is a
+# research script" -- so these tests cover the mechanism, not defenses against
+# misuse.
 # ============================================================================
 
 class TestConfigurator:
@@ -270,17 +368,29 @@ class TestConfigurator:
         assert cfg['dropout'] == 0.0 and isinstance(cfg['dropout'], float)
 
     def test_unknown_key_is_rejected(self, monkeypatch):
+        """The one guard that stays: a flag matching no declared setting at all
+        is almost certainly a typo, and this check is a single dict lookup."""
         from configurator import apply_overrides
         monkeypatch.setattr(sys, 'argv', ['train.py', '--nonexistent=1'])
         with pytest.raises(ValueError, match='unknown config key'):
             apply_overrides({'max_iters': 1})
 
-    def test_wrong_type_is_rejected(self, monkeypatch):
-        """Catches --batch_size=sixty-four instead of silently storing a string."""
+    def test_bool_override_works_like_any_other_value(self, monkeypatch):
         from configurator import apply_overrides
-        monkeypatch.setattr(sys, 'argv', ['train.py', '--batch_size=big'])
-        with pytest.raises(TypeError):
-            apply_overrides({'batch_size': 64})
+        cfg = {'bias': False}
+        monkeypatch.setattr(sys, 'argv', ['train.py', '--bias=True'])
+        apply_overrides(cfg)
+        assert cfg['bias'] is True
+
+    def test_none_default_accepts_a_real_value(self, monkeypatch):
+        """lr_decay_iters and sample.py's dataset both default to None; a
+        --key=value override must still be able to set them to something real."""
+        from configurator import apply_overrides
+        cfg = {'lr_decay_iters': None, 'dataset': None}
+        monkeypatch.setattr(sys, 'argv', ['train.py', '--lr_decay_iters=1000',
+                                          '--dataset=openwebtext'])
+        apply_overrides(cfg)
+        assert cfg['lr_decay_iters'] == 1000 and cfg['dataset'] == 'openwebtext'
 
     def test_config_file_is_executed(self, monkeypatch, tmp_path):
         from configurator import apply_overrides
@@ -291,6 +401,39 @@ class TestConfigurator:
         apply_overrides(cfg)
         assert cfg['max_iters'] == 42
         assert cfg['out_dir'] == 'somewhere'
+
+    def test_config_file_may_import_and_define_helpers(self, monkeypatch, tmp_path):
+        """No unknown-key detection means a config file really is arbitrary
+        Python -- an import or a helper def is never mistaken for a setting."""
+        from configurator import apply_overrides
+        path = tmp_path / 'cfg.py'
+        path.write_text("import math\n"
+                        "def double(x): return 2 * x\n"
+                        "n_layer = double(3) + int(math.sqrt(4))\n")
+        monkeypatch.setattr(sys, 'argv', ['train.py', str(path)])
+        cfg = {'n_layer': 6}
+        apply_overrides(cfg)
+        assert cfg['n_layer'] == 8
+
+
+# ============================================================================
+# NO SCALE FLAGS IN THE BAREBONES CORE
+# ============================================================================
+
+def test_no_scale_config_in_barebones_train():
+    """model.py/train.py must carry zero optimization flags.
+
+    DDP, torch.compile, dtype/autocast and MFU all live in optimizations/ now;
+    a flag for any of them reappearing here is a sign the split leaked.
+    """
+    removed = ('use_flash', 'dtype', 'compile_model', 'promised_flops')
+    for name in removed:
+        assert not hasattr(train_mod, name), f"train.py should not declare {name!r}"
+    cfg = GPTConfig(**TINY)
+    assert not hasattr(cfg, 'use_flash')
+    model = GPT(cfg)
+    assert not hasattr(model.blocks[0].attn, 'flash')
+    assert not hasattr(model, 'estimate_mfu')
 
 
 if __name__ == "__main__":
