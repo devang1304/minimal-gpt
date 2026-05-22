@@ -2,88 +2,70 @@ overriding: out_dir = out-shakespeare
 overriding: num_samples = 4
 overriding: max_new_tokens = 400
 overriding: start = ROMEO:
-loaded out-shakespeare/ckpt.pt | iter 1750 | val loss 1.4610 | 10,646,784 params
+loaded out-shakespeare/ckpt.pt | iter 1750 | val loss 1.4558 | 10,646,784 params
 ROMEO:
 How now, my lord? thou shalt die?
 
 POLIXENES:
-Thou dost make summer it. For the greater
-That I see thee cannot be at home.
+No, if I do not so.
 
-CORIOLANUS:
-I am so sure to his majesty.
+Clown:
+I do beseech you, sir; I am such contention
+from his drum.
 
-CORIOLANUS:
-What same noble way now?
+AUTOLYCUS:
+Nay, it is not to be lord; he hath fond esteemed
+to be seven for that daughter. What is't a commanding?
+But comest this young Capitol? I say to bring this
+To present your suitors will not speak down.
 
-Shepherd:
-So far 'tis madam.
+Clown:
+But he will be ready to enter your honour to m
+---------------
+ROMEO:
+My lord, sweet more about me.
 
-MENENIUS:
-I know not.
+CAPULET:
+Here's good for that you in yourselves:
+So I will watch you, sit you will not lie all.
 
-CORIOLANUS:
-Tut, Cominius.
+FRIAR LAURENCE:
+No more, I tell me, go you to make me this daughter,
+To yourself one scurring to make me sweet hate;
+His own his visiting shield at me.
+
+CAPULET:
+Good even, good save the soul: why, the bloody hath,
+To stop you to the most sea, if you be strike a signific
+---------------
+ROMEO:
+A man in both a black, man that shall be ivery more
+never since than a woman: hereafter says do
+here any that hard makes her better her performed
+than and harm expected from this truth: here's all
+stopper out of her enemy for her folly.
 
 VOLUMNIA:
-Ay, in this good Capital person for a sick,
-A shorted in blind cover-of transman!
+Here's a beast in her first.
+
+VIRGILIA:
+Why, then, how it lies, here no good lord? yet it were
+ready to the feeling of the field?
 
 VOLUMNIA:
-I shall not
+These plac
 ---------------
 ROMEO:
-My lord, sweet lord, but love's banishments.
-They do make a dog of honourable,
-That I were struck that thou a slave.
-
-CATESBY:
-Would I told my lord?
-
-KING RICHARD III:
-And so will I stay what we have spoken too.
-
-HASTINGS:
-A grace be supposed by, or I would do I do:
-I would breathe did I have been a goodness.
-
-CATESBY:
-O heavens! A happy words not be mother beard.
-
-KING RICHARD III:
-Stay not, whi
----------------
-ROMEO:
-Ah, are you in her?
-
-Nurse:
-They have done.
+The king is not I would not in my cold
+With teft some order foe, his justices are the common
+Of the dead deaf signorious mothers
+Which doth look upon his followers.
 
 ROMEO:
-And when? come I war?
-
-JULIET:
-We will had meet to see the king is so;
-To not make a most seeming the more gentleman,
-And I leave thee stay to the other of Rome,
-And that we have done but of the face of Marcius is
-With manner armity; here is Marcius and lamb,
-And I still her eyes only were ready prosessed
-At Saint Paris Coriolanus.
-Brother, Aufi
----------------
-ROMEO:
-The most citizens, call'd us in hand
-Horrow to the file consul.
-
-MERCUTIO:
-Where stands the Tower, the foreign in one of her blame,
-That by a race I was like her body's law,
-And thine eye, and will you see how her eyes,
-And I be coan'd for her eye, to see you as this your house,
-And wish me from me to my sweet soul.
-
-MENENIUS:
-No, by my sweet consul, my lord,
-Whose days are a little salute, I wil
+Then still the cold will the sweet against me,
+How I be coan in his goodly self,
+Who should stop you dance and wish sorrow:
+The dispatched shall grace their harments
+Fair body in a blazing of very bigges,
+He was in my behalf a
 ---------------
